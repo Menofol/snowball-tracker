@@ -48,7 +48,7 @@ With Tampermonkey: open the Tampermonkey dashboard, click the script, edit `targ
 Just play. Run `/stats` once so the panel picks up your numbers, and open the upgrade shop once so the 🛒 hint knows the prices.
 
 - Drag the header to move the panel
-- 🔔 toggles sound, **—** minimizes, **Clear** empties the feed, ✕ closes the panel
+- Toggles sound, **—** minimizes, **Clear** empties the feed, ✕ closes the panel
 - Hover the **Session** and **Ranks** tiles for extra details
 
 ### Troubleshooting
@@ -110,7 +110,7 @@ const CFG = { targets: ["your_nickname", "your_user_id", "your_server_nick"], th
 Просто играй. Один раз вызови `/stats`, чтобы панель подхватила твои цифры, и один раз открой магазин улучшений, чтобы подсказка 🛒 знала цены.
 
 - Шапку можно перетаскивать
-- 🔔 включает звук, **—** сворачивает, **Clear** очищает ленту, ✕ закрывает панель
+- Включает звук, **—** сворачивает, **Clear** очищает ленту, ✕ закрывает панель
 - Наведи курсор на плитки **Session** и **Ranks**, чтобы увидеть подробности
 
 ### Если что-то не работает
