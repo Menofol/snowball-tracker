@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Snowball Tracker for Discord
 // @namespace    https://github.com/Menofol/snowball-tracker
-// @version      1.0.0
+// @version      1.1.0
 // @description  Live overlay for the Discord Snowball bot: stats, cooldowns, leaderboards, streaks
 // @match        https://discord.com/channels/*
 // @run-at       document-idle
@@ -113,10 +113,19 @@
   .sb-card.flash{animation:sb-flash .6s ease-out}
   .sb-card .h{display:flex;justify-content:space-between;font-size:11px;color:#949ba4;margin-bottom:4px}
   .sb-card .h b{color:var(--c);font-size:12px}
-  .sb-think .dots span{animation:sb-dots 1.2s infinite;font-weight:900}
-  .sb-think .dots span:nth-child(2){animation-delay:.2s}
-  .sb-think .dots span:nth-child(3){animation-delay:.4s}
-  .sb-think{animation:sb-in .35s,sb-glow 1.6s ease-in-out infinite}
+  @property --c{syntax:"<color>";inherits:true;initial-value:#f0b232}
+  @keyframes sb-morph{from{opacity:0;transform:translateY(8px);filter:blur(3px)}to{opacity:1;transform:none;filter:none}}
+  @keyframes sb-sweep{0%{transform:translateX(-100%)}100%{transform:translateX(260%)}}
+  @keyframes sb-spin{to{transform:rotate(360deg)}}
+  @keyframes sb-done{0%{transform:scale(1)}40%{transform:scale(1.03)}100%{transform:scale(1)}}
+  .sb-card{transition:--c .5s ease}
+  .sb-card.morph{animation:sb-done .5s ease-out}
+  .sb-card.morph .b{animation:sb-morph .45s cubic-bezier(.2,.9,.3,1.1)}
+  .sb-pend .b{display:flex;align-items:center;gap:9px;color:#b5bac1}
+  .sb-spin{width:14px;height:14px;flex-shrink:0;border-radius:50%;border:2px solid rgba(255,255,255,.15);border-top-color:var(--c);animation:sb-spin .8s linear infinite}
+  .sb-track{position:relative;height:3px;margin-top:7px;border-radius:2px;background:rgba(255,255,255,.08);overflow:hidden}
+  .sb-track i{position:absolute;top:0;bottom:0;left:0;width:38%;border-radius:2px;background:linear-gradient(90deg,transparent,var(--c),transparent);animation:sb-sweep 1.2s ease-in-out infinite}
+  .sb-card .el{font-variant-numeric:tabular-nums}
   .sb-chips{display:grid;grid-template-columns:repeat(3,1fr);gap:5px;margin-top:2px}
   .sb-chip{padding:4px 6px;border-radius:7px;background:rgba(0,0,0,.25);text-align:center}
   .sb-chip small{display:block;font-size:10px;color:#949ba4}
@@ -267,6 +276,7 @@
   const SS = { h: 0, m: 0, streak: 0, best: 0, ms: 0, earn: 0, hist: [] };
   const T0 = Date.now();
   const RANKS = {}, LB_PREV = {}, NEXT = {}, HITBY = {};
+  const pending = [], PEND_TTL = 20000;   // commands waiting for the bot
   let throwEnd = 0, throwTot = 1, collectEnd = 0, collectTot = 1, count = 0;
   let shownCoins = null, coinRaf = 0;
 
@@ -359,6 +369,18 @@
   const timer = setInterval(() => {
     upd("t", throwEnd, throwTot, "/throw", "🎯");
     upd("c", collectEnd, collectTot, "/collect", "🧺");
+    const now = Date.now();
+    for (let i = pending.length - 1; i >= 0; i--) {
+      const p = pending[i], d = cards.get(p.id);
+      if (!d) { pending.splice(i, 1); continue; }
+      const age = now - p.t, el = d.querySelector(".el");
+      if (el) el.textContent = (age / 1000).toFixed(1) + "s";
+      if (age > PEND_TTL) {
+        pending.splice(i, 1);
+        drawCard(p.id, "#949ba4", "⚠️ No response",
+          `<div style="color:#949ba4">The bot did not answer within ${PEND_TTL / 1000}s</div>`);
+      }
+    }
   }, 100);
 
   // ───────────── cards ─────────────
@@ -369,17 +391,44 @@
     if (fresh) {
       d = document.createElement("div");
       d.dataset.t = new Date().toLocaleTimeString();
+      d.dataset.s = Date.now();
       cards.set(id, d);
       list.appendChild(d);
       const n = $("sb-n"); n.textContent = ++count;
       n.classList.add("bump"); setTimeout(() => n.classList.remove("bump"), 200);
       while (list.children.length > CFG.maxCards) list.firstChild.remove();
     }
+    const pend = cls.includes("sb-pend"), wasPend = d.classList.contains("sb-pend");
     d.className = "sb-card " + cls;
-    if (!fresh) { void d.offsetWidth; d.classList.add("flash"); }
+    if (!fresh && !pend) { void d.offsetWidth; d.classList.add("morph"); }
     d.style.setProperty("--c", color);
-    d.innerHTML = `<div class="h"><b>${title}</b><span>${d.dataset.t}</span></div>${body}`;
+    const secs = ((Date.now() - d.dataset.s) / 1000).toFixed(1) + "s";
+    const tm = pend ? ` · <span class="el">${secs}</span>` : wasPend ? ` · ${secs}` : "";
+    d.innerHTML = `<div class="h"><b>${title}</b><span>${d.dataset.t}${tm}</span></div><div class="b">${body}</div>`;
     list.scrollTo({ top: list.scrollHeight, behavior: reduce ? "auto" : "smooth" });
+  };
+
+  // pending card -> result card, updated in place (Sending… -> thinking -> result)
+  const rekey = (p, id) => {
+    const d = cards.get(p.id);
+    if (d) { cards.delete(p.id); cards.set(id, d); }
+    p.id = id;
+  };
+  const claim = (id, final) => {
+    let p = pending.find(x => x.id === id);
+    if (!p && !cards.has(id)) {
+      p = pending.find(x => final || x.stage === "sending");
+      if (p) rekey(p, id);
+    }
+    if (!p) return;
+    if (final) pending.splice(pending.indexOf(p), 1); else p.stage = "thinking";
+  };
+  const showPending = (id, label, sub) => {
+    const d = cards.get(id);
+    if (d && d.dataset.st === label) return;
+    drawCard(id, "#5865f2", label,
+      `<span class="sb-spin"></span><div style="flex:1"><div>${esc(sub)}</div><div class="sb-track"><i></i></div></div>`, "sb-pend");
+    cards.get(id).dataset.st = label;
   };
   const shake = () => {
     box.classList.remove("shake"); void box.offsetWidth; box.classList.add("shake");
@@ -476,12 +525,24 @@
     if (done.has(m.id)) return;
     const raw = m.innerText || "";
     if (!raw.trim()) return;
+
+    // Discord's local "Sending command…" placeholder (always your own command)
+    if (/sending command|отправка команды/i.test(raw)) {
+      if (!cards.has(m.id)) {
+        const cmd = (raw.match(/\/([a-z]+)/i) || [])[1];
+        $("sb-wait")?.remove();
+        pending.push({ id: m.id, t: Date.now(), stage: "sending" });
+        showPending(m.id, `⏳ Sending${cmd ? " /" + cmd : " command"}…`, "Waiting for Discord");
+      }
+      return;
+    }
     if (!(raw.includes("Snowball Bot") || raw.includes("APP")) || !isMine(raw)) return;
     $("sb-wait")?.remove();
 
     if (has(raw, "is thinking") || raw.includes("думает")) {
-      drawCard(m.id, "#5865f2", "💭 Snowball Bot is thinking",
-        `<div style="color:#949ba4;font-style:italic">Waiting for reply<span class="dots"><span>.</span><span>.</span><span>.</span></span></div>`, "sb-think");
+      claim(m.id, false);
+      if (!pending.some(p => p.id === m.id)) pending.push({ id: m.id, t: Date.now(), stage: "thinking" });
+      showPending(m.id, "💭 Snowball Bot is thinking", "Waiting for bot reply");
       return;
     }
     done.add(m.id);
@@ -498,8 +559,15 @@
       clean.push(l);
     }
     const text = clean.join(" ");
-    const usedThrow = raw.includes("used /throw") || lines.includes("throw");
-    const usedCollect = raw.includes("used /collect") || lines.includes("collect");
+    // who ran the command? (name sits a few lines above "used /cmd")
+    const hi = lines.findIndex(l => l === "used" || l.includes("used /"));
+    const viaCmd = hi !== -1 || lines.some(l => ["throw", "collect", "stats", "upgrade", "leaderboard"].includes(l));
+    const cmdMine = hi === -1 || isMine(lines.slice(Math.max(0, hi - 4), hi + 1).join(" "));
+    const usedThrow = cmdMine && (raw.includes("used /throw") || lines.includes("throw"));
+    const usedCollect = cmdMine && (raw.includes("used /collect") || lines.includes("collect"));
+
+    // a result of one of YOUR commands takes over the pending card
+    if (viaCmd && cmdMine) claim(m.id, true);
 
     const isStats = clean.some(l => /Snowball Stats/i.test(l));
     const isShop = raw.includes("Upgrade Shop");
@@ -601,7 +669,7 @@
     const lm = raw.match(/(\d+)\s*snowballs?\s*left/i);
     const left = lm ? lm[1] : "?";
     if (lm) setSnow(left, S.max);
-    const mine = usedThrow || !!lm;
+    const mine = usedThrow || (!!lm && cmdMine);
 
     if (mine && isHit) {
       addCoins(10);
@@ -676,7 +744,7 @@
     $("sb-snd").classList.toggle("on", soundOn);
     beep(660);
   };
-  $("sb-clr").onclick = () => { count = 0; $("sb-n").textContent = 0; list.innerHTML = ""; cards.clear(); };
+  $("sb-clr").onclick = () => { pending.length = 0; count = 0; $("sb-n").textContent = 0; list.innerHTML = ""; cards.clear(); };
   $("s-nmc").onclick = () => {
     const nm = topNemesis();
     if (!nm) return;
