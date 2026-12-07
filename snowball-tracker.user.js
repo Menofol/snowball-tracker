@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Snowball Tracker for Discord
 // @namespace    https://github.com/Menofol/snowball-tracker
-// @version      1.1.0
+// @version      1.2.0
 // @description  Live overlay for the Discord Snowball bot: stats, cooldowns, leaderboards, streaks
 // @match        https://discord.com/channels/*
 // @run-at       document-idle
@@ -11,8 +11,9 @@
 // ==/UserScript==
 
 (() => {
-  // ⚠️ Put YOUR username / display name / user ID here (case-insensitive).
-  const CFG = { targets: ["your_nickname", "your_user_id", "your_server_nick"], throwCd: 3, collectCd: 14, maxCards: 100 };
+  const VERSION = "1.2.0";
+  // Your names are entered in the ⚙️ panel and saved in the browser. You may also prefill them here.
+  const CFG = { targets: [], throwCd: 3, collectCd: 14, maxCards: 100 };
 
   window._sb?.cleanup?.();
 
@@ -22,6 +23,30 @@
   const isMine = s => CFG.targets.some(t => has(s, t));
   const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const fmt = n => Number(n).toLocaleString("en-US");
+  const fmtDur = m => m < 60 ? Math.round(m) + " min" : m < 1440 ? (m / 60).toFixed(1) + " h" : (m / 1440).toFixed(1) + " d";
+
+  // ───────────── storage (Discord removes window.localStorage, so fall back to an iframe) ─────────────
+  const KEY = "snowball-tracker:v1";
+  let ifr = null;
+  const store = (() => {
+    let ls = null, mem = null;
+    try { ls = window.localStorage; ls.getItem(KEY); } catch { ls = null; }
+    if (!ls) {
+      try {
+        ifr = document.createElement("iframe"); ifr.style.display = "none"; document.body.appendChild(ifr);
+        ls = ifr.contentWindow.localStorage; ls.getItem(KEY);
+      } catch { ls = null; }
+    }
+    return {
+      get() { try { return ls ? JSON.parse(ls.getItem(KEY)) : mem; } catch { return null; } },
+      set(o) { try { ls ? ls.setItem(KEY, JSON.stringify(o)) : (mem = o); } catch {} },
+      del() { try { ls ? ls.removeItem(KEY) : (mem = null); } catch {} },
+    };
+  })();
+  const saved = store.get() || {};
+  const cleanNames = a => (Array.isArray(a) ? a : []).map(x => String(x).trim()).filter(x => x.length >= 2 && !/^your_/i.test(x));
+  CFG.targets = cleanNames(saved.targets?.length ? saved.targets : CFG.targets);
+  if (saved.cd > 0) CFG.collectCd = saved.cd;
 
   // message text from DOM, emoji images replaced with their alt text
   const textOf = el => {
@@ -174,7 +199,24 @@
   .sb-lv i.on{background:linear-gradient(90deg,#a855f7,#5865f2)}
   .sb-lv i.new{background:#3ddc84;animation:sb-glow .8s 3}
 
-  #sb-feed.min #sb-stats,#sb-feed.min #sb-list,#sb-feed.min #sb-ses{display:none}
+    .sb-goal{margin-top:6px;padding:6px 9px;border-radius:8px;background:rgba(240,178,50,.12);border:1px solid rgba(240,178,50,.25);font-size:12px}
+  #sb-set{display:none;position:absolute;left:0;right:0;top:44px;bottom:0;z-index:6;padding:14px;overflow:auto;
+    flex-direction:column;gap:11px;background:rgba(22,24,28,.98)}
+  #sb-set.open{display:flex;animation:sb-in .25s}
+  #sb-set .t{font-weight:700;font-size:14px}
+  #sb-set .t small{color:#949ba4;font-weight:400;margin-left:6px}
+  #sb-set label{display:flex;flex-direction:column;gap:4px;font-size:12px;color:#b5bac1}
+  #sb-set label small{color:#949ba4}
+  #sb-set label.chk{flex-direction:row;align-items:center;gap:8px;color:#e3e5e8;font-size:13px}
+  #sb-set input[type=text]{padding:7px 9px;border-radius:8px;border:1px solid rgba(255,255,255,.12);background:rgba(0,0,0,.3);color:#fff;font:inherit;outline:none}
+  #sb-set input[type=text]:focus{border-color:#5865f2}
+  .sb-sbtns{display:flex;gap:6px;flex-wrap:wrap}
+  .sb-btn.pri{background:#5865f2}
+  .sb-btn.pri:hover{background:#6d78f5}
+  #sb-msg{font-size:12px;color:#f0b232;min-height:16px}
+  #sb-ta{display:none;width:100%;height:110px;border-radius:8px;border:1px solid rgba(255,255,255,.12);background:rgba(0,0,0,.3);color:#cfd2d6;font:11px monospace;padding:6px}
+  #sb-ta.open{display:block}
+  #sb-feed.min #sb-stats,#sb-feed.min #sb-list,#sb-feed.min #sb-ses,#sb-feed.min #sb-set{display:none}
   @media (prefers-reduced-motion:reduce){#sb-feed *,#sb-feed{animation:none!important;transition:none!important}}
   `;
   document.head.appendChild(style);
@@ -184,10 +226,24 @@
   box.innerHTML = `
     <div id="sb-head"><canvas id="sb-cv"></canvas>
       <b id="sb-title">❄️ Snowball<span id="sb-n">0</span></b>
-      <div><button class="sb-btn" id="sb-snd" title="Sound">🔕</button>
+      <div><button class="sb-btn" id="sb-cfg" title="Settings">⚙️</button>
+      <button class="sb-btn" id="sb-snd" title="Sound">🔕</button>
       <button class="sb-btn" id="sb-min" title="Minimize">—</button>
       <button class="sb-btn" id="sb-clr">Clear</button>
       <button class="sb-btn red" id="sb-x">✕</button></div></div>
+    <div id="sb-set">
+      <div class="t">Settings<small>v${VERSION}</small></div>
+      <label>Your names / IDs <small>comma-separated: username, display name, user ID (case-insensitive)</small>
+        <input type="text" id="sb-in-t" placeholder="e.g. Menofol, 123456789012345678" autocomplete="off" spellcheck="false"></label>
+      <label class="chk"><input type="checkbox" id="sb-in-snd"> Sound alerts</label>
+      <label class="chk"><input type="checkbox" id="sb-in-ntf"> System notifications when Discord is not in focus</label>
+      <div class="sb-sbtns">
+        <button class="sb-btn pri" id="sb-save">Save</button>
+        <button class="sb-btn" id="sb-dbg">Copy debug</button>
+        <button class="sb-btn red" id="sb-rst">Reset saved data</button></div>
+      <div id="sb-msg"></div>
+      <textarea id="sb-ta" readonly></textarea>
+    </div>
     <div id="sb-stats">
       <div class="sb-tile"><small>❄️ Snowballs</small><b id="ps">—</b><div class="sb-mini"><i id="psb"></i></div></div>
       <div class="sb-tile"><small>🪙 Coins</small><b id="pc" style="color:#f0b232">—</b></div>
@@ -234,7 +290,11 @@
     box.style.top = e.clientY - drag.y + "px";
     box.style.right = "auto";
   };
-  const onUp = () => (drag = null);
+  let posSaved = saved.pos || null;
+  const onUp = () => {
+    if (drag) { posSaved = { l: box.offsetLeft, t: box.offsetTop }; persist(); }
+    drag = null;
+  };
   $("sb-head").addEventListener("mousedown", e => {
     if (!e.target.closest("button")) drag = { x: e.clientX - box.offsetLeft, y: e.clientY - box.offsetTop };
   });
@@ -242,11 +302,12 @@
   document.addEventListener("mouseup", onUp);
 
   // ───────────── sound & tab blink ─────────────
-  let soundOn = false, actx = null;
+  let soundOn = !!saved.sound, notifyOn = !!saved.notify, actx = null;
+  if (notifyOn && (typeof Notification === "undefined" || Notification.permission !== "granted")) notifyOn = false;
   const beep = (f = 880) => {
     if (!soundOn) return;
     try {
-      actx ??= new AudioContext();
+      actx ??= new AudioContext(); actx.resume?.();
       const o = actx.createOscillator(), g = actx.createGain();
       o.frequency.value = f; o.type = "sine";
       g.gain.setValueAtTime(.0001, actx.currentTime);
@@ -271,12 +332,67 @@
   const onVis = () => { if (!document.hidden) stopBlink(); };
   document.addEventListener("visibilitychange", onVis);
 
+  // system notification, only when the Discord window is hidden or not focused
+  const away = () => document.hidden || !document.hasFocus();
+  const notify = (title, body, tag) => {
+    if (!notifyOn || !away()) return;
+    try { if (Notification.permission === "granted") new Notification(title, { body, tag, silent: true }); } catch {}
+  };
+
   // ───────────── state ─────────────
   const S = { snow: "—", cur: null, max: null, coins: null, acc: "—", hit: "—" };
   const SS = { h: 0, m: 0, streak: 0, best: 0, ms: 0, earn: 0, hist: [] };
   const T0 = Date.now();
   const RANKS = {}, LB_PREV = {}, NEXT = {}, HITBY = {};
   const pending = [], PEND_TTL = 20000;   // commands waiting for the bot
+  const SHOP = {};                         // last seen shop data: {item: {ic, lv, now, next, cost}}
+
+  // restore what was saved last time
+  if (saved.S) for (const k of ["snow", "cur", "max", "coins", "acc", "hit"]) if (saved.S[k] !== undefined) S[k] = saved.S[k];
+  SS.best = +saved.best || 0;
+  Object.assign(HITBY, saved.hitby || {}); Object.assign(RANKS, saved.ranks || {}); Object.assign(LB_PREV, saved.lbprev || {});
+  for (const [k, v] of Object.entries(saved.shop || {})) { SHOP[k] = v; NEXT[k] = v.cost == null ? Infinity : v.cost; }
+
+  let noSave = false, saveT = 0;
+  const doSave = () => {
+    if (noSave) return;
+    store.set({ v: 1, targets: CFG.targets, sound: soundOn, notify: notifyOn, min: box.classList.contains("min"), pos: posSaved,
+      best: SS.best, hitby: HITBY, ranks: RANKS, lbprev: LB_PREV, cd: CFG.collectCd,
+      S: { snow: S.snow, cur: S.cur, max: S.max, coins: S.coins, acc: S.acc, hit: S.hit }, shop: SHOP });
+  };
+  const persist = () => { clearTimeout(saveT); saveT = setTimeout(doSave, 400); };
+
+  // shop advisor: how long until the cheapest upgrade is affordable (based on this session's coin rate)
+  const etaTxt = need => {
+    if (SS.h + SS.m < 3 || !(SS.earn > 0) || !(need > 0) || !SS.t1) return "";
+    const rate = SS.earn / Math.max((Date.now() - SS.t1) / 60000, 0.05);
+    return fmtDur(need / rate);
+  };
+  const goalText = () => {
+    const items = Object.entries(SHOP).filter(([, v]) => v.cost != null).sort((a, b) => a[1].cost - b[1].cost);
+    if (!items.length) return "";
+    if (S.coins === null) return `Cheapest upgrade: ${items[0][1].ic} ${items[0][0]} · ${items[0][1].cost} 🪙`;
+    const can = items.filter(([, v]) => S.coins >= v.cost);
+    if (can.length) return "Can afford now: " + can.map(([k, v]) => `${v.ic} ${k} (${v.cost})`).join(", ");
+    const [k, v] = items[0], need = v.cost - S.coins, eta = etaTxt(need);
+    return `Next goal: ${v.ic} ${k} · ${v.cost} 🪙, need ${need} more${eta ? ` (~${eta})` : ""}`;
+  };
+
+  // debug log of recent bot messages (for bug reports)
+  const DBG = [];
+  const dbgPush = (id, raw) => {
+    const last = DBG[DBG.length - 1];
+    if (last && last.id === id && last.raw === raw) return last;
+    const r = { id, t: new Date().toISOString(), kind: "?", raw: raw.slice(0, 1200) };
+    DBG.push(r); if (DBG.length > 15) DBG.shift();
+    return r;
+  };
+  const redact = str => CFG.targets.reduce((a, t) => a.replace(new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), "<me>"), str);
+  const debugText = () => [
+    `Snowball Tracker v${VERSION}`, `UA: ${navigator.userAgent}`, `Language: ${navigator.language}`,
+    `Cards: ${count}, names configured: ${CFG.targets.length}`, "",
+    ...DBG.map((r, i) => `--- #${i + 1} [${r.kind}] ${r.t}\n${redact(r.raw)}`)
+  ].join("\n");
   let throwEnd = 0, throwTot = 1, collectEnd = 0, collectTot = 1, count = 0;
   let shownCoins = null, coinRaf = 0;
 
@@ -341,11 +457,13 @@
 
     const cheapest = Math.min(...Object.values(NEXT));
     $("pc").parentElement.classList.toggle("can", S.coins !== null && isFinite(cheapest) && S.coins >= cheapest);
+    $("pc").parentElement.title = goalText();
     drawSpark();
+    persist();
   };
   const addCoins = n => {
     if (S.coins !== null) { S.coins += n; popText("+" + n + " 🪙", n >= 10 ? "#3ddc84" : "#f0b232"); }
-    SS.earn += n;
+    SS.earn += n; SS.t1 ||= Date.now();
   };
   const setSnow = (cur, max) => {
     S.cur = +cur; if (max) S.max = +max;
@@ -363,6 +481,7 @@
       el.classList.remove("pulse"); void el.offsetWidth; el.classList.add("pulse");
       beep(k === "t" ? 760 : 980);
       startBlink(k === "t" ? "🎯 /throw is ready!" : "🧺 /collect is ready!");
+      notify(k === "t" ? "🎯 /throw is ready" : "🧺 /collect is ready", "Snowball Tracker", "sb-" + k);
     }
     prev[k] = ready;
   };
@@ -460,8 +579,6 @@
     return { title, rows, me };
   };
 
-  const fmtDur = m => m < 60 ? Math.round(m) + " min" : m < 1440 ? (m / 60).toFixed(1) + " h" : (m / 1440).toFixed(1) + " d";
-
   const drawLB = (id, lb) => {
     const key = (lb.title || lb.rows[0].unit || "lb").toLowerCase();
     const icon = lbIcon(key + " " + lb.rows[0].unit);
@@ -525,9 +642,12 @@
     if (done.has(m.id)) return;
     const raw = m.innerText || "";
     if (!raw.trim()) return;
+    const sendingPh = /sending command|отправка команды/i.test(raw);
+    const pid = parseId(m.id);
+    if (!sendingPh && pid && pid.ch in BASE && pid.n <= BASE[pid.ch]) return;   // history: already there before we started
 
     // Discord's local "Sending command…" placeholder (always your own command)
-    if (/sending command|отправка команды/i.test(raw)) {
+    if (sendingPh) {
       if (!cards.has(m.id)) {
         const cmd = (raw.match(/\/([a-z]+)/i) || [])[1];
         $("sb-wait")?.remove();
@@ -538,8 +658,10 @@
     }
     if (!(raw.includes("Snowball Bot") || raw.includes("APP")) || !isMine(raw)) return;
     $("sb-wait")?.remove();
+    const rec = dbgPush(m.id, raw);
 
     if (has(raw, "is thinking") || raw.includes("думает")) {
+      rec.kind = "thinking";
       claim(m.id, false);
       if (!pending.some(p => p.id === m.id)) pending.push({ id: m.id, t: Date.now(), stage: "thinking" });
       showPending(m.id, "💭 Snowball Bot is thinking", "Waiting for bot reply");
@@ -585,6 +707,7 @@
 
     // ── /stats ──
     if (isStats) {
+      rec.kind = "stats";
       const sn = val("Snowballs").match(/(\d+)\s*\/\s*(\d+)/);
       if (sn) setSnow(sn[1], sn[2]); else S.snow = val("Snowballs");
       S.coins = parseInt(val("Coins")) || S.coins;
@@ -608,6 +731,7 @@
 
     // ── shop ──
     if (isShop) {
+      rec.kind = "shop";
       const cm = raw.match(/You have (\d+) coins/i);
       if (cm) S.coins = +cm[1];
       const rows = SHOP_ITEMS.map(([ic, k]) => {
@@ -619,27 +743,32 @@
         const price = next.match(/for (\d+)/);
         const cost = price ? +price[1] : Infinity;
         NEXT[k] = cost;
+        SHOP[k] = { ic, lv, now, next, cost: isFinite(cost) ? cost : null };
         const ok = S.coins !== null && S.coins >= cost;
         if (k === "Warm Mittens") { const x = now.match(/(\d+)s/); if (x) CFG.collectCd = +x[1]; }
         if (k === "Aim Training") { const x = now.match(/(\d+%)/); if (x) S.hit = x[1]; }
+        const gain = price ? next.replace(/\s*for \d+.*$/i, "") : "";
+        const eta = !ok && price && S.coins !== null ? etaTxt(cost - S.coins) : "";
         return `<div class="sb-row"><div><b>${ic} ${esc(k)}</b> <small style="color:#949ba4">${esc(lv)}</small><br>
-          <small style="color:#b5bac1">${esc(now)}</small></div>
+          <small style="color:#b5bac1">${esc(now)}${gain ? " → " + esc(gain) : ""}</small>${eta ? `<br><small style="color:#949ba4">⏱ ~${eta}</small>` : ""}</div>
           <span class="sb-price ${ok ? "ok" : "no"}">${price ? cost + " 🪙" : "MAX"}</span></div>`;
       }).join("");
       render();
-      drawCard(m.id, "#a855f7", "🛒 Shop", rows);
+      const goal = goalText();
+      drawCard(m.id, "#a855f7", "🛒 Shop", rows + (goal ? `<div class="sb-goal">💡 ${esc(goal)}</div>` : ""));
       return;
     }
 
     // ── leaderboard ──
-    if (lb) { drawLB(m.id, lb); return; }
+    if (lb) { rec.kind = "leaderboard"; drawLB(m.id, lb); return; }
 
     // ── upgrade purchase ──
     const up = parseUpgrade(raw, clean, text);
     if (up) {
+      rec.kind = "upgrade";
       if (up.left != null) S.coins = up.left;
       else if (up.spent != null && S.coins !== null) S.coins -= up.spent;
-      delete NEXT[up.k];
+      delete NEXT[up.k]; delete SHOP[up.k];
       if (up.k === "Warm Mittens") { const x = up.now.match(/(\d+)s/); if (x) CFG.collectCd = +x[1]; }
       if (up.k === "Aim Training") { const x = up.now.match(/(\d+%)/); if (x) S.hit = x[1]; }
       const bars = up.lv ? `<div class="sb-lv">${Array.from({ length: up.lv[1] }, (_, i) =>
@@ -658,6 +787,7 @@
 
     // ── collect ──
     if (isCollect) {
+      rec.kind = "collect";
       const sm = raw.match(/now have (\d+)\/(\d+)/i);
       if (sm) setSnow(sm[1], sm[2]);
       render();
@@ -672,12 +802,14 @@
     const mine = usedThrow || (!!lm && cmdMine);
 
     if (mine && isHit) {
+      rec.kind = "hit";
       addCoins(10);
       SS.h++; SS.streak++; SS.ms = 0; SS.best = Math.max(SS.best, SS.streak);
       pushHist(1); render();
       drawCard(m.id, "#23a55a", "🎯 Hit!",
         `<div>Reward: <b style="color:#3ddc84">+10 🪙</b> • Left: <b>${esc(left)}</b>${SS.streak >= 3 ? ` • 🔥 streak ${SS.streak}` : ""}</div>`);
     } else if (mine && isMiss) {
+      rec.kind = "miss";
       addCoins(3);
       SS.m++; SS.streak = 0; SS.ms++;
       pushHist(0);
@@ -689,10 +821,12 @@
       const c = [...clean];
       if (c.length > 1 && isMine(c[0]) && !c[0].startsWith("@")) c.shift();
       const gotHit = !mine && isHit;
+      rec.kind = gotHit ? "hit-by-other" : "info (not recognised)";
       let extra = "";
       if (gotHit) {
         shake(); beep(300);
         const who = (text.match(/@[^\s·•,!.]+/g) || []).find(x => !isMine(x));
+        notify("💥 You got hit!", who || "", "sb-hit");
         if (who) {
           HITBY[who] = (HITBY[who] || 0) + 1;
           extra = `<div style="margin-top:3px;color:#ff8a8d">😈 ${esc(who)} <small>(total ×${HITBY[who]})</small></div>`;
@@ -705,13 +839,30 @@
   };
 
   // ───────────── observer ─────────────
+  // Messages that were already in a channel when we first saw it are history: never counted.
+  // Discord message ids grow with time, so "newer than the newest one we saw first" works without clocks.
+  const BASE = {};
+  const parseId = id => { const m = /^(chat-messages-.+)-(\d+)$/.exec(id); return m ? { ch: m[1], n: BigInt(m[2]) } : null; };
+  const ensureBase = lis => {
+    const fresh = {};
+    lis.forEach(li => {
+      const p = parseId(li.id);
+      if (!p || p.ch in BASE) return;
+      if (!(p.ch in fresh) || p.n > fresh[p.ch]) fresh[p.ch] = p.n;
+    });
+    Object.assign(BASE, fresh);
+  };
+  const rebase = () => { for (const k in BASE) delete BASE[k]; ensureBase(document.querySelectorAll('li[id^="chat-messages-"]')); };
+
   let queued = false;
   const scan = () => {
     if (queued) return;
     queued = true;
     requestAnimationFrame(() => {
       queued = false;
-      document.querySelectorAll('li[id^="chat-messages-"]').forEach(processMessage);
+      const lis = document.querySelectorAll('li[id^="chat-messages-"]');
+      ensureBase(lis);
+      lis.forEach(processMessage);
     });
   };
   const obs = new MutationObserver(scan);
@@ -719,7 +870,12 @@
   scan();
 
   // ───────────── buttons / cleanup ─────────────
+  const onHide = () => doSave();
+  window.addEventListener("pagehide", onHide);
+  let rstArm = 0;
   const cleanup = () => {
+    doSave(); clearTimeout(saveT); clearTimeout(rstArm);
+    window.removeEventListener("pagehide", onHide);
     obs.disconnect();
     clearInterval(timer);
     stopBlink();
@@ -731,19 +887,23 @@
     try { actx?.close(); } catch {}
     box.remove();
     style.remove();
+    try { ifr?.remove(); } catch {}
   };
   window._sb = { cleanup };
   $("sb-x").onclick = cleanup;
   $("sb-min").onclick = () => {
     box.classList.toggle("min");
     $("sb-min").textContent = box.classList.contains("min") ? "▢" : "—";
+    persist();
   };
-  $("sb-snd").onclick = () => {
-    soundOn = !soundOn;
-    $("sb-snd").textContent = soundOn ? "🔔" : "🔕";
-    $("sb-snd").classList.toggle("on", soundOn);
-    beep(660);
+  const setSound = v => {
+    soundOn = v;
+    $("sb-snd").textContent = v ? "🔔" : "🔕";
+    $("sb-snd").classList.toggle("on", v);
+    $("sb-in-snd").checked = v;
+    persist();
   };
+  $("sb-snd").onclick = () => { setSound(!soundOn); beep(660); };
   $("sb-clr").onclick = () => { pending.length = 0; count = 0; $("sb-n").textContent = 0; list.innerHTML = ""; cards.clear(); };
   $("s-nmc").onclick = () => {
     const nm = topNemesis();
@@ -755,5 +915,72 @@
       setTimeout(() => { b.textContent = old; }, 1200);
     } catch {}
   };
+
+  // ───────────── settings panel ─────────────
+  const setMsg = t => { $("sb-msg").textContent = t || ""; };
+  const openSet = open => {
+    $("sb-set").classList.toggle("open", open);
+    if (open) {
+      $("sb-in-t").value = CFG.targets.join(", ");
+      $("sb-in-snd").checked = soundOn;
+      $("sb-in-ntf").checked = notifyOn;
+      $("sb-ta").classList.remove("open");
+    }
+  };
+  const blockedNtf = () => { notifyOn = false; $("sb-in-ntf").checked = false; setMsg("Notifications are blocked in your browser settings."); };
+  const setNotify = v => {
+    notifyOn = v;
+    if (v) {
+      if (typeof Notification === "undefined" || Notification.permission === "denied") blockedNtf();
+      else if (Notification.permission === "default")
+        Notification.requestPermission().then(p => { if (p !== "granted") blockedNtf(); persist(); });
+    }
+    persist();
+  };
+  $("sb-cfg").onclick = () => { setMsg(""); openSet(!$("sb-set").classList.contains("open")); };
+  $("sb-save").onclick = () => {
+    const names = cleanNames($("sb-in-t").value.split(/[,\n]/));
+    if (!names.length) { setMsg("Enter at least one name or ID (2+ characters)."); return; }
+    const changed = names.join("|") !== CFG.targets.join("|");
+    CFG.targets = names;
+    setSound($("sb-in-snd").checked);
+    const wantNtf = $("sb-in-ntf").checked;
+    setNotify(wantNtf);
+    if (changed) rebase();
+    render(); persist();
+    if (wantNtf && !notifyOn) return;   // blocked: keep the panel open so the message stays visible
+    openSet(false);
+  };
+  $("sb-dbg").onclick = async () => {
+    const t = debugText();
+    try {
+      await navigator.clipboard.writeText(t);
+      setMsg("Debug info copied. Your names are replaced with <me>, other players' names are kept. Review it before posting.");
+    } catch {
+      const ta = $("sb-ta"); ta.value = t; ta.classList.add("open"); ta.select();
+      setMsg("Clipboard is not available. Select the text below and copy it (Ctrl+C).");
+    }
+  };
+  $("sb-rst").onclick = () => {
+    if (!rstArm) {
+      $("sb-rst").textContent = "Click again to confirm";
+      rstArm = setTimeout(() => { rstArm = 0; $("sb-rst").textContent = "Reset saved data"; }, 3000);
+      return;
+    }
+    clearTimeout(rstArm); rstArm = 0; $("sb-rst").textContent = "Reset saved data";
+    noSave = true; clearTimeout(saveT); store.del();
+    setMsg("Saved data removed. Reload the page to start fresh.");
+  };
+
+  // restore position / minimized / sound, and ask for names on the first run
+  if (posSaved) {
+    box.style.left = Math.max(0, Math.min(posSaved.l, innerWidth - 120)) + "px";
+    box.style.top = Math.max(0, Math.min(posSaved.t, innerHeight - 60)) + "px";
+    box.style.right = "auto";
+  }
+  if (saved.min) { box.classList.add("min"); $("sb-min").textContent = "▢"; }
+  $("sb-snd").textContent = soundOn ? "🔔" : "🔕";
+  $("sb-snd").classList.toggle("on", soundOn);
+  if (!CFG.targets.length) { openSet(true); setMsg("Welcome! Enter your Discord username, display name or user ID to start."); }
   render();
 })();
